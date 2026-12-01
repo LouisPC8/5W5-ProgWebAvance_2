@@ -13,7 +13,7 @@ namespace signalr.backend.Hubs
         public int NbConnexions { get; set; }
     }
 
-    // On garde en mémoire les connexions actives (clé: email, valeur: userId)
+    // On garde en mémoire les connexions actives (clé: username, valeur: userId)
     // Note: Ce n'est pas nécessaire dans le TP
     public static class UserHandler
     {
@@ -46,7 +46,7 @@ namespace signalr.backend.Hubs
         {
             if (!UserHandler.UserConnections.ContainsKey(CurentUser.UserName!))
             {
-                UserHandler.UserConnections[CurentUser.UserName!] = new UserData() { UserId = Context.UserIdentifier! };
+                UserHandler.UserConnections[CurentUser.UserName!] = new UserData(){UserId = Context.UserIdentifier!};
             }
             UserHandler.UserConnections[CurentUser.UserName!].NbConnexions++;
         }
@@ -61,21 +61,19 @@ namespace signalr.backend.Hubs
 
         public async override Task OnConnectedAsync()
         {
-            // Lors de la connexion, on augmente le nombre de connexions pour cet usager dans le dictionnaire
             AugmenterNbConnexions();
+            
 
             // TODO: Envoyer des message aux clients pour les mettre à jour
-            
-            await Clients.All.SendAsync("UsersList",UserHandler.UserConnections.ToList());
+            await Clients.All.SendAsync("UsersList", UserHandler.UserConnections.ToList());
+            await Clients.Caller.SendAsync("ChannelsList", _context.Channel.ToList());
         }
 
         public async override Task OnDisconnectedAsync(Exception? exception)
         {
-            // Lors de la fermeture de la connexion, on met à jour notre dictionnary d'utilisateurs connectés
             ReduireNbConnexions();
 
             // TODO: Envoyer un message aux clients pour les mettre à jour
-
             await Clients.All.SendAsync("UsersList", UserHandler.UserConnections.ToList());
         }
 
@@ -96,9 +94,13 @@ namespace signalr.backend.Hubs
             {
                 _context.Channel.Remove(channel);
                 await _context.SaveChangesAsync();
-            }
-            string groupName = CreateChannelGroupName(channelId);
-            // Envoyer les messages nécessaires aux clients
+
+                string groupName = CreateChannelGroupName(channelId);
+                // Envoyer les messages nécessaires aux clients
+                await Clients.Group(groupName).SendAsync("NewMessage", "[" + channel.Title + "] a été détruit");
+                await Clients.Group(groupName).SendAsync("LeaveChannel");
+                await Clients.All.SendAsync("ChannelsList", await _context.Channel.ToListAsync());
+            }       
         }
 
         public async Task JoinChannel(int oldChannelId, int newChannelId)
@@ -106,8 +108,25 @@ namespace signalr.backend.Hubs
             string userTag = "[" + CurentUser.Email! + "]";
 
             // TODO: Faire quitter le vieux canal à l'utilisateur
+            if (oldChannelId > 0)
+            {
+                string oldGroupName = CreateChannelGroupName(oldChannelId);
+                Channel channel = _context.Channel.Find(oldChannelId);
+                string message = userTag + " quitte: " + channel.Title;
+                await Clients.Group(oldGroupName).SendAsync("NewMessage", message);
+                await Groups.RemoveFromGroupAsync(Context.ConnectionId, oldGroupName);
+            }
 
             // TODO: Faire joindre le nouveau canal à l'utilisateur
+            if (newChannelId > 0)
+            {
+                string newGroupName = CreateChannelGroupName(newChannelId);
+                await Groups.AddToGroupAsync(Context.ConnectionId, newGroupName);
+
+                Channel channel = _context.Channel.Find(newChannelId);
+                string message = userTag + " a rejoint : " + channel.Title;
+                await Clients.Group(newGroupName).SendAsync("NewMessage", message);
+            }
         }
 
         public async Task SendMessage(string message, int channelId, string userId)
@@ -115,10 +134,15 @@ namespace signalr.backend.Hubs
             if (userId != null)
             {
                 // TODO: Envoyer le message à cet utilisateur
+                string messageWithTag = "[De: " + CurentUser.Email! + "] " + message;
+                await Clients.User(userId).SendAsync("NewMessage", messageWithTag);
             }
             else if (channelId != 0)
             {
                 // TODO: Envoyer le message aux utilisateurs connectés à ce canal
+                string groupName = CreateChannelGroupName(channelId);
+                Channel channel = _context.Channel.Find(channelId);
+                await Clients.Group(groupName).SendAsync("NewMessage", "[" + channel.Title + "] " + message);
             }
             else
             {
